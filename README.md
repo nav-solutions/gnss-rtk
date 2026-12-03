@@ -260,6 +260,17 @@ Known derogations (expressed as ignored `target_*` tests):
 - PPP mixing BeiDou (broadcast orbits / clocks) with GPS and Galileo (precise products),
   1 h dataset.
 
+Attitude determination
+======================
+
+`AttitudeSolver` (experimental) estimates roll, pitch and yaw from several antennas
+rigidly attached to a body, like an IMU but without drift: moving baseline RTK between
+a master and slave antennas (integer ambiguities, baseline length constraint), then
+Wahba's problem. Two antennas give yaw and pitch, three or more the three angles.
+Accuracy ≈ baseline accuracy / antenna separation: ~0.15° yaw and ~0.4° roll / pitch
+with a 1 m array of geodetic receivers (simulation). See [doc/attitude.md](doc/attitude.md).
+Not validated on real data yet.
+
 Precise Point Positioning
 =========================
 

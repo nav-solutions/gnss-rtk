@@ -11,6 +11,7 @@
 //!
 //! Set `GNSS_RTK_SIM_OUTPUT=<dir>` to export every run as CSV.
 mod absolute;
+mod attitude;
 mod benchmark;
 mod kinematic;
 mod model;

@@ -14,6 +14,77 @@ use crate::{
     },
 };
 
+/// Attitude of the body carrying an antenna array (truth).
+/// Body frame: Forward Right Down; angles: roll, pitch, yaw (heading), deg,
+/// rotation body to North East Down `R = Rz(yaw) Ry(pitch) Rx(roll)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AttitudeProfile {
+    /// Constant attitude
+    Fixed {
+        roll_deg: f64,
+        pitch_deg: f64,
+        yaw_deg: f64,
+    },
+
+    /// Ship like motion: constant rate of turn, sinusoidal roll and pitch
+    Oscillating {
+        yaw_deg: f64,
+        yaw_rate_deg_s: f64,
+        roll_amplitude_deg: f64,
+        pitch_amplitude_deg: f64,
+        period_s: f64,
+    },
+}
+
+impl AttitudeProfile {
+    /// (roll, pitch, yaw) in radians, `t_s` seconds after scenario start
+    pub fn euler_rad(&self, t_s: f64) -> (f64, f64, f64) {
+        match self {
+            Self::Fixed {
+                roll_deg,
+                pitch_deg,
+                yaw_deg,
+            } => (
+                roll_deg.to_radians(),
+                pitch_deg.to_radians(),
+                yaw_deg.to_radians(),
+            ),
+            Self::Oscillating {
+                yaw_deg,
+                yaw_rate_deg_s,
+                roll_amplitude_deg,
+                pitch_amplitude_deg,
+                period_s,
+            } => {
+                let phase = 2.0 * std::f64::consts::PI * t_s / period_s;
+                (
+                    (roll_amplitude_deg * phase.sin()).to_radians(),
+                    (pitch_amplitude_deg * (0.7 * phase).cos()).to_radians(),
+                    (yaw_deg + yaw_rate_deg_s * t_s).to_radians(),
+                )
+            },
+        }
+    }
+
+    /// Body (FRD) to NED rotation matrix
+    pub fn body_to_ned(&self, t_s: f64) -> nalgebra::Matrix3<f64> {
+        let (roll, pitch, yaw) = self.euler_rad(t_s);
+        *nalgebra::Rotation3::from_euler_angles(roll, pitch, yaw).matrix()
+    }
+}
+
+/// Antenna array: slave antennas rigidly attached to the rover (master) antenna
+#[derive(Debug, Clone, PartialEq)]
+pub struct AntennaArray {
+    /// Slave antennas with respect to the master antenna, body frame FRD (m)
+    pub lever_arms_m: Vec<Vector3<f64>>,
+    /// Body attitude (truth)
+    pub attitude: AttitudeProfile,
+    /// None: one receiver, common oscillator. Otherwise one receiver (and one
+    /// independent clock) per slave antenna.
+    pub clock: Option<ClockModel>,
+}
+
 /// Receiver trajectory (truth)
 #[derive(Debug, Clone, PartialEq)]
 pub enum Trajectory {
@@ -255,6 +326,8 @@ pub struct Scenario {
     pub sat_clock_offset_s: f64,
     /// Seed of all random processes
     pub seed: u64,
+    /// Optional antenna array (attitude determination)
+    pub antennas: Option<AntennaArray>,
 }
 
 /// Default reference site (same area as the existing ESBC00DNK test data)
@@ -283,6 +356,7 @@ impl Scenario {
             outages: Vec::new(),
             sat_clock_offset_s: 5.0E-4,
             seed: 1,
+            antennas: None,
         }
     }
 
@@ -316,6 +390,30 @@ impl Scenario {
 
     pub fn with_trajectory(mut self, trajectory: Trajectory) -> Self {
         self.rover = trajectory;
+        self
+    }
+
+    /// Adds slave antennas (lever arms FRD, m) with the given attitude profile,
+    /// tracked by the rover receiver (common oscillator).
+    pub fn with_antenna_array(
+        mut self,
+        lever_arms_m: &[Vector3<f64>],
+        attitude: AttitudeProfile,
+    ) -> Self {
+        self.antennas = Some(AntennaArray {
+            lever_arms_m: lever_arms_m.to_vec(),
+            attitude,
+            clock: None,
+        });
+        self
+    }
+
+    /// Slave antennas tracked by independent receivers (one clock each)
+    pub fn with_independent_antenna_clocks(mut self, clock: ClockModel) -> Self {
+        self.antennas
+            .as_mut()
+            .expect("scenario has no antenna array")
+            .clock = Some(clock);
         self
     }
 

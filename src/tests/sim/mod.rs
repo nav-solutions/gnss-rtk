@@ -26,6 +26,7 @@ mod suite;
 pub use constellation::SimConstellation;
 pub use runner::{Initialization, RunOptions, RunReport, Technique, run};
 pub use scenario::{
-    ClockModel, CycleSlip, IonoModel, NoiseModel, Outage, Scenario, Trajectory, TropoModel,
+    AntennaArray, AttitudeProfile, ClockModel, CycleSlip, IonoModel, NoiseModel, Outage, Scenario,
+    Trajectory, TropoModel,
 };
 pub use simulator::{Simulator, Station};

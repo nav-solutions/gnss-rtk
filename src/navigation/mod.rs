@@ -8,7 +8,7 @@ mod kalman;
 mod phase;
 mod postfit;
 mod ppp;
-mod ppp_ar;
+pub(crate) mod ppp_ar;
 
 pub(crate) mod apriori;
 pub(crate) mod solutions;

@@ -31,7 +31,7 @@ use crate::{
     },
     tests::sim::{
         constellation::CircularOrbit,
-        geodesy::{ecef_to_geodetic, elevation_azimuth_deg},
+        geodesy::{ecef_to_enu_matrix, ecef_to_geodetic, elevation_azimuth_deg},
         rng::SimRng,
         scenario::{ClockModel, Scenario},
     },
@@ -49,6 +49,8 @@ const EARTH_MEAN_RADIUS_M: f64 = 6_371_000.0;
 pub enum Station {
     Rover,
     Base,
+    /// Slave antenna of the rover antenna array (index in the lever arms)
+    Antenna(usize),
 }
 
 impl Station {
@@ -56,6 +58,7 @@ impl Station {
         match self {
             Self::Rover => 0x1111,
             Self::Base => 0x2222,
+            Self::Antenna(j) => 0x3333 + 0x101 * *j as u64,
         }
     }
 }
@@ -117,6 +120,7 @@ struct Inner {
     sat_clock: HashMap<SV, (f64, f64)>,
     rover_clock: Vec<f64>,
     base_clock: Vec<f64>,
+    antenna_clocks: Vec<Vec<f64>>,
     /// statistics: how many times the solver requested orbits
     orbit_requests: RefCell<usize>,
 }
@@ -164,6 +168,18 @@ impl Simulator {
         let rover_clock = simulate_clock(&scenario.rover_clock, &scenario, &mut rng.fork(0xAAAA));
         let base_clock = simulate_clock(&scenario.base_clock, &scenario, &mut rng.fork(0xBBBB));
 
+        let antenna_clocks = match &scenario.antennas {
+            Some(array) => (0..array.lever_arms_m.len())
+                .map(|j| match &array.clock {
+                    Some(model) => {
+                        simulate_clock(model, &scenario, &mut rng.fork(0xCCCC + j as u64 * 97))
+                    },
+                    None => rover_clock.clone(),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+
         Self {
             inner: Rc::new(Inner {
                 scenario,
@@ -173,6 +189,7 @@ impl Simulator {
                 sat_clock,
                 rover_clock,
                 base_clock,
+                antenna_clocks,
                 orbit_requests: RefCell::new(0),
             }),
         }
@@ -222,7 +239,36 @@ impl Simulator {
                 .scenario
                 .base
                 .expect("scenario does not define a base station"),
+            Station::Antenna(j) => {
+                let array = self
+                    .inner
+                    .scenario
+                    .antennas
+                    .as_ref()
+                    .expect("scenario does not define an antenna array");
+
+                let master = self.inner.scenario.rover.position_m(t_s);
+                let (lat, lon, _) = ecef_to_geodetic(&master);
+                let enu_to_ecef = ecef_to_enu_matrix(lat, lon).transpose();
+
+                let ned = array.attitude.body_to_ned(t_s) * array.lever_arms_m[j];
+                master + enu_to_ecef * Vector3::new(ned[1], ned[0], -ned[2])
+            },
         }
+    }
+
+    /// Body attitude truth (roll, pitch, yaw) in degrees, at sample `k`
+    pub fn attitude_truth_deg(&self, k: usize) -> (f64, f64, f64) {
+        let array = self
+            .inner
+            .scenario
+            .antennas
+            .as_ref()
+            .expect("scenario does not define an antenna array");
+
+        let t_s = self.seconds_since_start(self.inner.scenario.epoch(k));
+        let (roll, pitch, yaw) = array.attitude.euler_rad(t_s);
+        (roll.to_degrees(), pitch.to_degrees(), yaw.to_degrees())
     }
 
     /// Truth clock of a station at sample `k`
@@ -230,6 +276,7 @@ impl Simulator {
         match station {
             Station::Rover => self.inner.rover_clock[k],
             Station::Base => self.inner.base_clock[k],
+            Station::Antenna(j) => self.inner.antenna_clocks[j][k],
         }
     }
 
@@ -364,7 +411,8 @@ impl Simulator {
         for orbit in self.inner.orbits.iter() {
             let sv = orbit.sv;
 
-            if self.in_outage(sv, t_s) && station == Station::Rover {
+            // outages (masking) affect the whole rover antenna array
+            if self.in_outage(sv, t_s) && station != Station::Base {
                 continue;
             }
 

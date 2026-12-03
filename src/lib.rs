@@ -8,6 +8,8 @@ extern crate gnss_rs as gnss;
 
 pub mod error;
 
+mod attitude;
+
 // mod ambiguity;
 // mod averager;
 mod bancroft;
@@ -34,6 +36,9 @@ mod tests;
 // prelude
 pub mod prelude {
     pub use crate::{
+        attitude::{
+            AttitudeConfig, AttitudeError, AttitudeSolution, AttitudeSolver, BaselineSolution,
+        },
         bias::{
             BiasRuntime,
             environment::{
@@ -72,5 +77,5 @@ pub mod prelude {
     pub use hifitime::{Duration, Epoch, TimeScale};
 
     // nalgebra
-    pub use nalgebra::{Vector3, Vector4, Vector6};
+    pub use nalgebra::{Matrix3, UnitQuaternion, Vector3, Vector4, Vector6};
 }
