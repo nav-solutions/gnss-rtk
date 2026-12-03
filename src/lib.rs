@@ -37,7 +37,8 @@ mod tests;
 pub mod prelude {
     pub use crate::{
         attitude::{
-            AttitudeConfig, AttitudeError, AttitudeSolution, AttitudeSolver, BaselineSolution,
+            AngularRates, AttitudeConfig, AttitudeError, AttitudeSolution, AttitudeSolver,
+            BaselineSolution,
         },
         bias::{
             BiasRuntime,

@@ -81,11 +81,44 @@ the vertical one (2 to 3 times worse). Simulation (geodetic receivers, GPS + Gal
 
 Separate the antennas as much as the structure allows.
 
+Angular rates (gyroscope)
+-------------------------
+
+From the second consecutive solution, each Euler angle is tracked by a Kalman
+filter `[angle, rate]` with a constant rate model driven by a white angular
+acceleration `σ_a` (`angular_acceleration_sigma_deg_s2`, 10°/s² by default):
+
+```text
+F = | 1  Δt |      Q = σ_a² | Δt⁴/4  Δt³/2 |      measurement: Wahba angle, its variance
+    | 0  1  |               | Δt³/2  Δt²   |
+```
+
+It is the optimal form of the finite difference `(angle_k - angle_k-1) / Δt`, whose
+noise `√2 σ_angle / Δt` grows with the rate (0.6°/s at 1 Hz, 6°/s at 10 Hz for a
+1 m array). `σ_a` sets the bandwidth: small for slow bodies (smooth, delayed), large
+for agile ones (reactive, noisy). The body rates (gyroscope axes, FRD) follow from
+the Euler rates:
+
+```text
+p = φ̇ - ψ̇ sin θ
+q = θ̇ cos φ + ψ̇ sin φ cos θ
+r = -θ̇ sin φ + ψ̇ cos φ cos θ
+```
+
+Simulation: rate of turn 3°/s (1 m array, 1 Hz, `σ_a` = 0.1°/s²): 0.08°/s RMS;
+ship motion up to 12°/s (2 m array, 10 Hz, 10°/s²): 0.6°/s (yaw) to 1.3°/s (roll)
+RMS, 2 to 4 times better than finite differences. For comparison, a MEMS gyroscope
+has 0.01 to 0.1°/s of noise but drifts: GNSS rates suit slow bodies, or the
+calibration of a gyroscope (GNSS / IMU fusion).
+
+The accelerometer part of an IMU (specific force `f = Rᵀ (a - g)`) would require the
+acceleration of the master antenna (time differenced carrier phase): not provided.
+
 Next steps
 ----------
 
 - Validation on real data (multi antenna recordings).
 - Joint resolution of all the baselines in the attitude domain (constrained LAMBDA):
   faster and more robust fixing with low cost receivers.
-- Attitude filter (angular rates), fusion with an IMU.
+- Joint attitude / rate filter on the phase measurements, fusion with an IMU.
 - Antenna phase center offsets / variations, multipath (dominant errors in practice).

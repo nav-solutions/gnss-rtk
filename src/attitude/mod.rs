@@ -35,6 +35,14 @@
 //!   and L = 1 m: ~0.2° yaw, ~0.35° pitch and roll. Separate the antennas as much
 //!   as possible.
 //!
+//! # Angular rates (gyroscope)
+//!
+//! From the second consecutive solution on, the angular rates are estimated
+//! (see `rates`): Euler angle rates and body rates (p, q, r), what a gyroscope
+//! measures, with their uncertainty. Together with the attitude, this is the
+//! rotation part of an IMU, without drift but at the GNSS rate and with a
+//! bandwidth set by [AttitudeConfig::angular_acceleration_sigma_deg_s2].
+//!
 //! # Receivers
 //!
 //! A single multi antenna receiver (common oscillator) is the ideal case. Separate
@@ -52,6 +60,7 @@
 //!   they are the dominant errors at the millimeter level.
 mod baseline;
 mod frames;
+pub(crate) mod rates;
 mod wahba;
 
 use std::collections::HashMap;
@@ -64,6 +73,7 @@ use crate::{
 };
 
 use baseline::{BaselineFilter, BaselineTuning, SingleDifference};
+use rates::AngleFilter;
 use wahba::BaselineObservation;
 
 use log::debug;
@@ -143,6 +153,14 @@ pub struct AttitudeConfig {
 
     /// Phase inconsistency (cycle slip) detection threshold (sigmas)
     pub outlier_sigmas: f64,
+
+    /// Angular rates: angular acceleration process noise (deg/s², 1σ).
+    /// Small: smooth but delayed rates (slow bodies). Large: reactive but noisy
+    /// rates (agile bodies).
+    pub angular_acceleration_sigma_deg_s2: f64,
+
+    /// Angular rates are reset after a gap longer than this (s)
+    pub max_rate_gap_s: f64,
 }
 
 impl AttitudeConfig {
@@ -161,6 +179,8 @@ impl AttitudeConfig {
             lambda_candidates: 64,
             hold_epochs: 3,
             outlier_sigmas: 5.0,
+            angular_acceleration_sigma_deg_s2: 10.0,
+            max_rate_gap_s: 5.0,
         }
     }
 
@@ -231,6 +251,24 @@ pub struct AttitudeSolution {
     pub covariance_deg2: Matrix3<f64>,
     /// Baselines that contributed
     pub baselines: Vec<BaselineSolution>,
+    /// Angular rates, from the second consecutive solution
+    pub rates: Option<AngularRates>,
+}
+
+/// Angular rates (the gyroscope part of an IMU)
+#[derive(Debug, Clone, PartialEq)]
+pub struct AngularRates {
+    /// Roll rate (deg/s), None when roll is not observable
+    pub roll_rate_deg_s: Option<f64>,
+    /// Pitch rate (deg/s)
+    pub pitch_rate_deg_s: f64,
+    /// Yaw rate, rate of turn (deg/s)
+    pub yaw_rate_deg_s: f64,
+    /// Standard deviations of (roll, pitch, yaw) rates (deg/s)
+    pub sigma_deg_s: (Option<f64>, f64, f64),
+    /// Body angular rates (p, q, r) around the Forward, Right, Down axes (deg/s):
+    /// what a gyroscope measures. None when roll is not observable.
+    pub body_rates_deg_s: Option<Vector3<f64>>,
 }
 
 impl AttitudeSolution {
@@ -269,6 +307,9 @@ pub struct AttitudeSolver<O: OrbitSource> {
     frame: Frame,
     orbits: O,
     baselines: Vec<BaselineFilter>,
+    /// (roll, pitch, yaw) rate filters
+    angle_filters: [AngleFilter; 3],
+    last_epoch: Option<Epoch>,
 }
 
 impl<O: OrbitSource> AttitudeSolver<O> {
@@ -296,12 +337,76 @@ impl<O: OrbitSource> AttitudeSolver<O> {
             frame,
             orbits,
             baselines,
+            angle_filters: Default::default(),
+            last_epoch: None,
         })
     }
 
     /// Resets the ambiguity resolution of every baseline
     pub fn reset(&mut self) {
         self.baselines.iter_mut().for_each(|b| b.reset());
+        self.angle_filters.iter_mut().for_each(|f| f.reset());
+        self.last_epoch = None;
+    }
+
+    /// Angular rates update
+    fn rates(
+        &mut self,
+        epoch: Epoch,
+        euler: &Vector3<f64>,
+        covariance_rad2: &Matrix3<f64>,
+        full: bool,
+    ) -> Option<AngularRates> {
+        let dt_s = self
+            .last_epoch
+            .map(|last| (epoch - last).to_seconds())
+            .filter(|dt| *dt > 0.0 && *dt <= self.cfg.max_rate_gap_s)
+            .unwrap_or(0.0);
+
+        self.last_epoch = Some(epoch);
+
+        if dt_s == 0.0 {
+            self.angle_filters.iter_mut().for_each(|f| f.reset());
+        }
+
+        if !full {
+            self.angle_filters[0].reset();
+        }
+
+        let accel = self.cfg.angular_acceleration_sigma_deg_s2.to_radians();
+
+        let mut out = [None; 3];
+        for axis in 0..3 {
+            if axis == 0 && !full {
+                continue;
+            }
+            out[axis] = self.angle_filters[axis].update(
+                euler[axis],
+                covariance_rad2[(axis, axis)],
+                dt_s,
+                accel,
+            );
+        }
+
+        let (_, pitch_rate, _, pitch_var) = out[1]?;
+        let (_, yaw_rate, _, yaw_var) = out[2]?;
+
+        let body_rates_deg_s = out[0].map(|(_, roll_rate, _, _)| {
+            rates::body_rates(euler, &Vector3::new(roll_rate, pitch_rate, yaw_rate))
+                .map(f64::to_degrees)
+        });
+
+        Some(AngularRates {
+            roll_rate_deg_s: out[0].map(|r| r.1.to_degrees()),
+            pitch_rate_deg_s: pitch_rate.to_degrees(),
+            yaw_rate_deg_s: yaw_rate.to_degrees(),
+            sigma_deg_s: (
+                out[0].map(|r| r.3.sqrt().to_degrees()),
+                pitch_var.sqrt().to_degrees(),
+                yaw_var.sqrt().to_degrees(),
+            ),
+            body_rates_deg_s,
+        })
     }
 
     /// Selected (code, phase, wavelength) of a candidate
@@ -491,6 +596,7 @@ impl<O: OrbitSource> AttitudeSolver<O> {
         );
 
         let euler = attitude.euler_rad;
+        let rates = self.rates(epoch, &euler, &attitude.covariance_rad2, attitude.full);
         let deg2 = (180.0 / std::f64::consts::PI).powi(2);
 
         Ok(AttitudeSolution {
@@ -507,6 +613,7 @@ impl<O: OrbitSource> AttitudeSolver<O> {
             )),
             covariance_deg2: attitude.covariance_rad2 * deg2,
             baselines: solutions,
+            rates,
         })
     }
 }

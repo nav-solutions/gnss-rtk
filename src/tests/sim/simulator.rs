@@ -257,6 +257,34 @@ impl Simulator {
         }
     }
 
+    /// Euler angle rates truth (roll, pitch, yaw rates) in deg/s, at sample `k`
+    /// (central differences on the attitude profile)
+    pub fn attitude_rate_truth_deg_s(&self, k: usize) -> (f64, f64, f64) {
+        let array = self
+            .inner
+            .scenario
+            .antennas
+            .as_ref()
+            .expect("scenario does not define an antenna array");
+
+        let t_s = self.seconds_since_start(self.inner.scenario.epoch(k));
+        let h = 1.0E-3;
+        let (r1, p1, y1) = array.attitude.euler_rad(t_s + h);
+        let (r0, p0, y0) = array.attitude.euler_rad(t_s - h);
+
+        let rate = |a: f64, b: f64| {
+            let d = (a - b).rem_euclid(2.0 * std::f64::consts::PI);
+            let d = if d > std::f64::consts::PI {
+                d - 2.0 * std::f64::consts::PI
+            } else {
+                d
+            };
+            (d / (2.0 * h)).to_degrees()
+        };
+
+        (rate(r1, r0), rate(p1, p0), rate(y1, y0))
+    }
+
     /// Body attitude truth (roll, pitch, yaw) in degrees, at sample `k`
     pub fn attitude_truth_deg(&self, k: usize) -> (f64, f64, f64) {
         let array = self

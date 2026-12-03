@@ -482,3 +482,190 @@ fn attitude_low_cost_receivers() {
 
     assert_fixed_and_accurate(&stats, 120.0, (3.0, 3.0, 1.2));
 }
+
+/// Angular rates errors: (RMS roll, pitch, yaw rates; RMS body rates p, q, r;
+/// finite differences RMS (roll, pitch, yaw); 3σ consistency), deg/s
+#[derive(Debug, Default)]
+struct RateStats {
+    rms_euler_deg_s: (f64, f64, f64),
+    rms_body_deg_s: (f64, f64, f64),
+    rms_finite_differences_deg_s: (f64, f64, f64),
+    within_3_sigma: f64,
+    mean_yaw_rate_deg_s: f64,
+}
+
+fn rate_stats(sim: &Simulator, run: &AttitudeRun, from_s: f64) -> RateStats {
+    use crate::attitude::rates::body_rates;
+
+    let (mut n, mut nfd, mut checks, mut within) = (0usize, 0usize, 0usize, 0usize);
+    let mut euler2 = [0.0; 3];
+    let mut body2 = [0.0; 3];
+    let mut fd2 = [0.0; 3];
+    let mut yaw_sum = 0.0;
+
+    let mut previous: Option<(f64, [f64; 3])> = None;
+
+    for (k, sol, truth_angles) in run.epochs.iter() {
+        let t_s = *k as f64 * run.interval_s;
+
+        let Some(sol) = sol else {
+            previous = None;
+            continue;
+        };
+
+        let truth_rates = sim.attitude_rate_truth_deg_s(*k);
+        let angles = [sol.roll_deg.unwrap_or(0.0), sol.pitch_deg, sol.yaw_deg];
+
+        // finite differences of the attitude (reference)
+        if let Some((t_prev, prev)) = previous
+            && t_s >= from_s
+        {
+            let dt = t_s - t_prev;
+            let truth = [truth_rates.0, truth_rates.1, truth_rates.2];
+            for axis in 0..3 {
+                let fd = angle_error(angles[axis], prev[axis]) / dt;
+                fd2[axis] += (fd - truth[axis]).powi(2);
+            }
+            nfd += 1;
+        }
+        previous = Some((t_s, angles));
+
+        let Some(rates) = sol.rates.as_ref() else {
+            continue;
+        };
+
+        if t_s < from_s {
+            continue;
+        }
+
+        n += 1;
+        yaw_sum += rates.yaw_rate_deg_s;
+
+        let estimated = [
+            rates.roll_rate_deg_s,
+            Some(rates.pitch_rate_deg_s),
+            Some(rates.yaw_rate_deg_s),
+        ];
+        let sigmas = [
+            rates.sigma_deg_s.0,
+            Some(rates.sigma_deg_s.1),
+            Some(rates.sigma_deg_s.2),
+        ];
+        let truth = [truth_rates.0, truth_rates.1, truth_rates.2];
+
+        for axis in 0..3 {
+            if let (Some(e), Some(s)) = (estimated[axis], sigmas[axis]) {
+                let err = e - truth[axis];
+                euler2[axis] += err * err;
+                checks += 1;
+                if err.abs() <= 3.0 * s {
+                    within += 1;
+                }
+            }
+        }
+
+        if let Some(body) = rates.body_rates_deg_s {
+            let euler = Vector3::new(
+                truth_angles.0.to_radians(),
+                truth_angles.1.to_radians(),
+                truth_angles.2.to_radians(),
+            );
+            let euler_rates = Vector3::new(
+                truth_rates.0.to_radians(),
+                truth_rates.1.to_radians(),
+                truth_rates.2.to_radians(),
+            );
+            let expected = body_rates(&euler, &euler_rates).map(f64::to_degrees);
+            for axis in 0..3 {
+                body2[axis] += (body[axis] - expected[axis]).powi(2);
+            }
+        }
+    }
+
+    let nf = n.max(1) as f64;
+    let nfd = nfd.max(1) as f64;
+    let rms = |a: [f64; 3], n: f64| ((a[0] / n).sqrt(), (a[1] / n).sqrt(), (a[2] / n).sqrt());
+
+    let stats = RateStats {
+        rms_euler_deg_s: rms(euler2, nf),
+        rms_body_deg_s: rms(body2, nf),
+        rms_finite_differences_deg_s: rms(fd2, nfd),
+        within_3_sigma: within as f64 / checks.max(1) as f64,
+        mean_yaw_rate_deg_s: yaw_sum / nf,
+    };
+
+    println!("{} rates: {stats:?}", run.name);
+    stats
+}
+
+/// Rate of turn of a ship (3°/s, level), 1 m array, 1 Hz: a smooth motion, low
+/// process noise: ~0.08°/s (finite differences: 0.2 to 0.6°/s).
+#[test]
+fn attitude_rates_constant_turn() {
+    let attitude = AttitudeProfile::Oscillating {
+        yaw_deg: 0.0,
+        yaw_rate_deg_s: 3.0,
+        roll_amplitude_deg: 0.0,
+        pitch_amplitude_deg: 0.0,
+        period_s: 10.0,
+    };
+
+    let sim = Simulator::new(
+        scenario("attitude_rates_turn", &square(1.0), attitude),
+        frame(),
+    );
+
+    let mut cfg = AttitudeConfig::new(square(1.0));
+    cfg.angular_acceleration_sigma_deg_s2 = 0.1;
+
+    let run = run_attitude(&sim, cfg);
+    let stats = rate_stats(&sim, &run, 60.0);
+
+    assert!((stats.mean_yaw_rate_deg_s - 3.0).abs() < 0.02);
+    assert!(
+        stats.rms_euler_deg_s.2 < 0.1,
+        "yaw rate {:?}",
+        stats.rms_euler_deg_s
+    );
+    assert!(stats.rms_euler_deg_s.0 < 0.2 && stats.rms_euler_deg_s.1 < 0.2);
+    assert!(
+        stats.within_3_sigma > 0.98,
+        "3σ {:.3}",
+        stats.within_3_sigma
+    );
+}
+
+/// Ship motion (roll ±15°, 8 s period, up to 12°/s) at 10 Hz, 2 m array: body
+/// rates (gyroscope) within ~1°/s.
+#[test]
+fn attitude_rates_ship_motion() {
+    let attitude = AttitudeProfile::Oscillating {
+        yaw_deg: 270.0,
+        yaw_rate_deg_s: 3.0,
+        roll_amplitude_deg: 15.0,
+        pitch_amplitude_deg: 5.0,
+        period_s: 8.0,
+    };
+
+    let sim = Simulator::new(
+        scenario("attitude_rates_ship", &square(2.0), attitude).with_duration(120.0, 0.1),
+        frame(),
+    );
+
+    let run = run_attitude(&sim, AttitudeConfig::new(square(2.0)));
+    let stats = rate_stats(&sim, &run, 10.0);
+
+    let (r, p, y) = stats.rms_body_deg_s;
+    let (fr, fp, fy) = stats.rms_finite_differences_deg_s;
+
+    // better than finite differences of the attitude (2 to 4 times)
+    assert!(r < 0.6 * fr && p < 0.6 * fp && y < 0.6 * fy, "{stats:?}");
+
+    // ~10 % of the roll rate amplitude (12°/s): agile motion, 10°/s² process noise
+    assert!(r < 2.0 && p < 1.5 && y < 1.0, "{stats:?}");
+    assert!(
+        stats.within_3_sigma > 0.97,
+        "3σ {:.3}",
+        stats.within_3_sigma
+    );
+}

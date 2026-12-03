@@ -268,7 +268,9 @@ rigidly attached to a body, like an IMU but without drift: moving baseline RTK b
 a master and slave antennas (integer ambiguities, baseline length constraint), then
 Wahba's problem. Two antennas give yaw and pitch, three or more the three angles.
 Accuracy ≈ baseline accuracy / antenna separation: ~0.15° yaw and ~0.4° roll / pitch
-with a 1 m array of geodetic receivers (simulation). See [doc/attitude.md](doc/attitude.md).
+with a 1 m array of geodetic receivers (simulation). The angular rates (Euler and body
+rates, the gyroscope output) are estimated from the second solution on.
+See [doc/attitude.md](doc/attitude.md).
 Not validated on real data yet.
 
 Precise Point Positioning
