@@ -9,7 +9,7 @@ GNSS-RTK
 [![crates.io](https://img.shields.io/crates/d/gnss-rtk.svg)](https://crates.io/crates/gnss-rtk)
 [![discord server](https://img.shields.io/discord/1342922474110586910?logo=discord)](https://discord.gg/EqhEBXBmJh)
 
-[![MRSV](https://img.shields.io/badge/MSRV-1.82.0-orange?style=for-the-badge)](https://github.com/rust-lang/rust/releases/tag/1.82.0)
+[![MRSV](https://img.shields.io/badge/MSRV-1.89.0-orange?style=for-the-badge)](https://github.com/rust-lang/rust/releases/tag/1.89.0)
 [![License](https://img.shields.io/badge/license-AGPLv3.0-orange?style=for-the-badge)](https://github.com/nav-solutions/gnss-rtk/blob/main/LICENSE)
 
 The `GNSS-RTK` library provides Position Velocity Time (PVT) solution solvers,
@@ -21,23 +21,12 @@ are validated for each release.
 
 <div align="center">
     <p>
-        <br>Static CPP (Galileo, E1+E5b)</br> surveying a professional geodetic marker
+        <br>RTK+PPP on a static ROVER using professional (IGS) static reference point</br>
     </p>
-    <a href=https://github.com/nav-solutions/rinex-cli/blob/main/plots/front-page/map.png>
-        <img src=https://github.com/nav-solutions/rinex-cli/blob/main/plots/front-page/map.png alt="Plot">
+    <a href=https://github.com/nav-solutions/rinex-cli/blob/main/plots/front-page/static.png>
+        <img src=https://github.com/nav-solutions/rinex-cli/blob/main/plots/front-page/static.png alt="Plot">
     </a>
 </div>
-
-<div align="center">
-    <p>
-        Static CPP (Galileo, E1+E5b) residual errors between GNSS-RTK
-and profesionnaly calibrated position.
-    </p>
-    <a href=https://github.com/nav-solutions/rinex-cli/blob/main/plots/front-page/coordinates.png>
-        <img src=https://github.com/nav-solutions/rinex-cli/blob/main/plots/front-page/coordinates.png alt="Plot">
-    </a>
-</div>
-
 <div align="center">
     <p>
         <br>CPP (Galileo E1+E5b)</br>
